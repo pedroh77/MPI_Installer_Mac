@@ -74,9 +74,47 @@ jobs:
         name: mpi-installer-windows-x86_64
         path: release/
 
+  build-macos:
+    runs-on: macos-15
+
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Cache Rust
+      uses: Swatinem/rust-cache@v2
+
+    - name: Test library
+      run: cargo test --lib
+
+    - name: Build release (arm64)
+      run: cargo build --release --bin mpi_installer
+
+    - name: Package macOS arm64 binary and SHA-256
+      run: |
+        mkdir -p release
+        cp target/release/mpi_installer release/mpi_installer-macos-arm64
+        chmod +x release/mpi_installer-macos-arm64
+        file release/mpi_installer-macos-arm64 | grep -q "arm64"
+        (cd release && shasum -a 256 mpi_installer-macos-arm64 > mpi_installer-macos-arm64.sha256)
+        cat release/mpi_installer-macos-arm64.sha256
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: mpi-installer-macos-arm64
+        path: release/
+
   release:
-    needs: [build-linux, build-windows]
+    needs: [build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     if: startsWith(github.ref, 'refs/tags/v')
 
     steps:
@@ -92,12 +130,21 @@ jobs:
         name: mpi-installer-windows-x86_64
         path: release-windows/
 
+    - name: Download macOS artifacts
+      uses: actions/download-artifact@v4
+      with:
+        name: mpi-installer-macos-arm64
+        path: release-macos/
+
     - name: Create tarballs
       run: |
         cd release-linux
         tar -czvf ../mpi-installer-linux-x86_64.tar.gz .
         cd ../release-windows
         zip -r ../mpi-installer-windows-x86_64.zip .
+        cd ..
+        cp release-macos/mpi_installer-macos-arm64 ./mpi_installer-macos-arm64
+        cp release-macos/mpi_installer-macos-arm64.sha256 ./mpi_installer-macos-arm64.sha256
 
     - name: Create Release
       uses: softprops/action-gh-release@v1
@@ -105,6 +152,8 @@ jobs:
         files: |
           mpi-installer-linux-x86_64.tar.gz
           mpi-installer-windows-x86_64.zip
+          mpi_installer-macos-arm64
+          mpi_installer-macos-arm64.sha256
         generate_release_notes: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

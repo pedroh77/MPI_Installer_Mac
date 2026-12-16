@@ -561,6 +561,7 @@ fn run_installation(
             oblivion_path,
             destination_path: output_path,
             dry_run: false,
+            no_ogg_reencode: false,
         },
         |event| match event {
             InstallEvent::Log(message) => ui_log.log(message),

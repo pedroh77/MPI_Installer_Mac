@@ -84,6 +84,7 @@ pub struct GameDetection {
 impl GameDetection {
     pub fn detect() -> Self {
         let mut candidates = Vec::new();
+        candidates.extend(detect_macos_app_bundles());
         candidates.extend(detect_steam_games());
         candidates.extend(detect_heroic_games());
         candidates.extend(detect_common_game_dirs());
@@ -115,6 +116,48 @@ pub fn validate_game_path(kind: GameKind, path: &Path) -> bool {
             .required_files()
             .iter()
             .all(|relative| path_has_case_insensitive(path, relative))
+}
+
+pub fn normalize_game_root(path: &Path) -> PathBuf {
+    let is_app = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("app"))
+        .unwrap_or(false);
+    if is_app {
+        let gamedata = path.join("Contents/Resources/GameData");
+        if gamedata.is_dir() {
+            return gamedata;
+        }
+    }
+    path.to_path_buf()
+}
+
+fn detect_macos_app_bundles() -> Vec<DetectedGame> {
+    let mut detected = Vec::new();
+    let mut app_roots = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        app_roots.push(home.join("Applications"));
+    }
+    app_roots.push(PathBuf::from("/Applications"));
+
+    let bundles = [
+        (GameKind::Fallout3, "Fallout 3.app"),
+        (GameKind::FalloutNewVegas, "Fallout New Vegas.app"),
+        (GameKind::Oblivion, "Oblivion.app"),
+    ];
+
+    for root in app_roots {
+        if !root.is_dir() {
+            continue;
+        }
+        for (kind, app_name) in bundles {
+            let gamedata = root.join(app_name).join("Contents/Resources/GameData");
+            push_if_valid(&mut detected, kind, gamedata, "MacBeth App Bundle");
+        }
+    }
+
+    detected
 }
 
 fn best_candidate(candidates: &[DetectedGame], kind: GameKind) -> Option<DetectedGame> {
@@ -292,6 +335,7 @@ fn steam_roots() -> Vec<PathBuf> {
     };
 
     [
+        "Library/Application Support/Steam",
         ".local/share/Steam",
         ".steam/debian-installation",
         ".steam/steam",

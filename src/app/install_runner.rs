@@ -18,6 +18,7 @@ pub struct InstallRequest {
     pub oblivion_path: Option<PathBuf>,
     pub destination_path: PathBuf,
     pub dry_run: bool,
+    pub no_ogg_reencode: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -144,6 +145,11 @@ where
     emit(InstallEvent::log("Checking xdelta3..."));
     let xdelta = XdeltaManager::ensure_available(request.destination_path.clone())?;
 
+    if request.no_ogg_reencode {
+        emit(InstallEvent::log(
+            "Skipping OGG Vorbis re-encoding (--no-ogg-reencode): original OGG assets will be copied losslessly",
+        ));
+    }
     let mut processor = AssetProcessor::new(
         resolver,
         xdelta,
@@ -152,7 +158,8 @@ where
         &locations,
         &bsa_targets,
     )?
-    .with_dry_run(request.dry_run);
+    .with_dry_run(request.dry_run)
+    .with_no_ogg_reencode(request.no_ogg_reencode);
 
     if let Some(store) = mpi_store {
         processor = processor.with_mpi_store(store);
@@ -646,6 +653,7 @@ mod tests {
             oblivion_path: None,
             destination_path: PathBuf::from("/tmp/ttw-output"),
             dry_run,
+            no_ogg_reencode: false,
         }
     }
 

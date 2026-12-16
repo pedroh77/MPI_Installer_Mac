@@ -28,14 +28,25 @@ pub struct MpiStore {
 impl MpiStore {
     /// Open an MPI file and index its contents.
     pub fn load(mpi_path: &Path) -> Result<Self> {
+        Self::load_with_logging(mpi_path, true)
+    }
+
+    /// Open an MPI file and index its contents without printing to stdout.
+    pub fn load_quiet(mpi_path: &Path) -> Result<Self> {
+        Self::load_with_logging(mpi_path, false)
+    }
+
+    fn load_with_logging(mpi_path: &Path, verbose: bool) -> Result<Self> {
         if !mpi_path.exists() {
             anyhow::bail!("MPI file not found: {}", mpi_path.display());
         }
 
-        println!(
-            "\nOpening MPI package: {}",
-            mpi_path.file_name().unwrap_or_default().to_string_lossy()
-        );
+        if verbose {
+            println!(
+                "\nOpening MPI package: {}",
+                mpi_path.file_name().unwrap_or_default().to_string_lossy()
+            );
+        }
 
         let (archive, options): (Archive<'static>, _) =
             Archive::read(mpi_path).context("Failed to open MPI archive")?;
@@ -57,17 +68,37 @@ impl MpiStore {
             }
         }
 
-        println!(
-            "  MPI indexed: {} files, {:.1} MB (decompressed on demand)",
-            files.len(),
-            total_bytes as f64 / 1024.0 / 1024.0
-        );
+        if verbose {
+            println!(
+                "  MPI indexed: {} files, {:.1} MB (decompressed on demand)",
+                files.len(),
+                total_bytes as f64 / 1024.0 / 1024.0
+            );
+        }
 
         Ok(Self {
             files,
             compression_options,
             total_bytes,
         })
+    }
+
+    /// Locate and decompress the package manifest JSON directly from the memory-mapped archive.
+    pub fn find_manifest_bytes(&self) -> Result<Option<Vec<u8>>> {
+        let mut fallback_json: Option<&str> = None;
+        for key in self.files.keys() {
+            let file_name = key.rsplit('/').next().unwrap_or(key);
+            if file_name == "manifest.json" || file_name == "package.json" {
+                return Ok(self.get(key)?.map(|c| c.into_owned()));
+            }
+            if file_name.ends_with(".json") && fallback_json.is_none() {
+                fallback_json = Some(key.as_str());
+            }
+        }
+        if let Some(key) = fallback_json {
+            return Ok(self.get(key)?.map(|c| c.into_owned()));
+        }
+        Ok(None)
     }
 
     /// Get a file by path (case-insensitive, handles both / and \ separators).

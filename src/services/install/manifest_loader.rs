@@ -7,6 +7,86 @@ use std::path::Path;
 pub struct ManifestLoader;
 
 impl ManifestLoader {
+    /// Load manifest from raw UTF-8 JSON bytes without printing to stdout.
+    pub fn load_from_bytes(bytes: &[u8]) -> Result<TtwManifest> {
+        let json = std::str::from_utf8(bytes).context("Manifest is not valid UTF-8")?;
+        serde_json::from_str(json).context("Failed to parse manifest JSON")
+    }
+
+    /// Infer which base games the manifest references (sorted, deduplicated: "fo3", "fnv", "oblivion").
+    pub fn required_games(manifest: &TtwManifest) -> Vec<&'static str> {
+        let mut need_fo3 = false;
+        let mut need_fnv = false;
+        let mut need_oblivion = false;
+
+        let mut scan_str = |s: &str| {
+            let low = s.to_ascii_lowercase();
+            if low.contains("fallout3") || low.contains("fo3") || low.contains("f3root") || low.contains("f3data") {
+                need_fo3 = true;
+            }
+            if low.contains("falloutnv") || low.contains("fnv") || low.contains("nvroot") || low.contains("nvdata") {
+                need_fnv = true;
+            }
+            if low.contains("oblivion") || low.contains("tes4") {
+                need_oblivion = true;
+            }
+        };
+
+        if let Some(var_groups) = &manifest.variables {
+            for group in var_groups {
+                for v in group {
+                    if let Some(n) = &v.name {
+                        scan_str(n);
+                    }
+                    if let Some(val) = &v.value {
+                        scan_str(val);
+                    }
+                }
+            }
+        }
+        if let Some(loc_groups) = &manifest.locations {
+            for group in loc_groups {
+                for l in group {
+                    if let Some(n) = &l.name {
+                        scan_str(n);
+                    }
+                    if let Some(val) = &l.value {
+                        scan_str(val);
+                    }
+                }
+            }
+        }
+
+        let mut out = Vec::new();
+        if need_fo3 {
+            out.push("fo3");
+        }
+        if need_fnv {
+            out.push("fnv");
+        }
+        if need_oblivion {
+            out.push("oblivion");
+        }
+        out
+    }
+
+    /// Parse assets from manifest without printing to stdout.
+    pub fn parse_assets_quiet(manifest: &TtwManifest) -> Result<Vec<Asset>> {
+        let asset_arrays = match &manifest.assets {
+            Some(assets) if !assets.is_empty() => assets,
+            _ => return Ok(Vec::new()),
+        };
+        let mut assets = Vec::with_capacity(asset_arrays.len());
+        for asset_value in asset_arrays {
+            if let Some(array) = asset_value.as_array() {
+                if let Ok(asset) = Asset::from_json_array(array) {
+                    assets.push(asset);
+                }
+            }
+        }
+        Ok(assets)
+    }
+
     /// Load manifest from JSON file
     pub fn load_from_file(manifest_path: &Path) -> Result<TtwManifest> {
         if !manifest_path.exists() {

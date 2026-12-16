@@ -463,7 +463,7 @@ fn get_available_space(path: &Path) -> Result<u64> {
             let stat = unsafe { stat.assume_init() };
             // f_bavail = blocks available to unprivileged users
             // f_frsize = fragment size (actual block size)
-            let available = stat.f_bavail * stat.f_frsize;
+            let available = (stat.f_bavail as u64) * (stat.f_frsize as u64);
             Ok(available)
         } else {
             bail!("statvfs failed for {}", check_path.display())

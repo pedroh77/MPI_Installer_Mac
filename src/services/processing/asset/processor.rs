@@ -28,6 +28,7 @@ pub struct AssetProcessor {
     pub(super) mpi_dir: PathBuf,
     pub(super) dest_dir: PathBuf,
     pub(super) dry_run: bool,
+    pub(super) no_ogg_reencode: bool,
 }
 
 fn push_limited_error(errors: &Mutex<Vec<String>>, error_msg: String, limit: usize) {
@@ -191,11 +192,17 @@ impl AssetProcessor {
             mpi_dir,
             dest_dir,
             dry_run: false,
+            no_ogg_reencode: false,
         })
     }
 
     pub fn with_dry_run(mut self, dry_run: bool) -> Self {
         self.dry_run = dry_run;
+        self
+    }
+
+    pub fn with_no_ogg_reencode(mut self, skip: bool) -> Self {
+        self.no_ogg_reencode = skip;
         self
     }
 

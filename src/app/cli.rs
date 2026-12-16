@@ -1,16 +1,21 @@
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use tracing::{info, warn};
 
 use ttw_installer::{
     app::{find_manifest, run_install as run_shared_install, InstallEvent, InstallRequest},
-    services::{DetectedGame, GameDetection, Logger, ManifestLoader, MpiExtractor},
+    services::{
+        normalize_game_root, DetectedGame, GameDetection, Logger, ManifestLoader, MpiExtractor,
+        MpiStore,
+    },
 };
 
 #[derive(Parser)]
 #[command(name = "mpi_installer")]
-#[command(about = "MPI Package Installer for Linux (TTW, Oblivion Decompressor, etc.)", long_about = None)]
+#[command(about = "MPI Package Installer for macOS & Linux (TTW, Oblivion Decompressor, etc.)", long_about = None)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -43,6 +48,14 @@ enum Commands {
         /// Perform a dry run (don't actually write files)
         #[arg(long, default_value = "false")]
         dry_run: bool,
+
+        /// Skip lossy OGG Vorbis re-encoding (copy original OGG voice files losslessly)
+        #[arg(long, default_value = "false")]
+        no_ogg_reencode: bool,
+
+        /// Emit newline-delimited JSON progress events on stdout (for GUI launchers)
+        #[arg(long, default_value = "false")]
+        progress_json: bool,
     },
 
     /// Extract an MPI package to a directory
@@ -65,6 +78,10 @@ enum Commands {
         /// Show detailed asset information
         #[arg(long, default_value = "false")]
         verbose: bool,
+
+        /// Output machine-readable JSON metadata on stdout
+        #[arg(long, default_value = "false")]
+        json: bool,
     },
 
     /// Verify game installations
@@ -83,7 +100,11 @@ enum Commands {
     },
 
     /// Auto-detect supported game installations
-    Detect,
+    Detect {
+        /// Output machine-readable JSON on stdout
+        #[arg(long, default_value = "false")]
+        json: bool,
+    },
 
     /// List recent installation logs
     Logs {
@@ -134,20 +155,32 @@ fn main() -> Result<()> {
             oblivion,
             dest,
             dry_run,
-        } => run_install(
-            &mpi,
-            fo3.as_deref(),
-            fnv.as_deref(),
-            oblivion.as_deref(),
-            &dest,
-            dry_run,
-        ),
+            no_ogg_reencode,
+            progress_json,
+        } => {
+            let fo3 = fo3.map(|p| normalize_game_root(&p));
+            let fnv = fnv.map(|p| normalize_game_root(&p));
+            let oblivion = oblivion.map(|p| normalize_game_root(&p));
+            run_install(
+                &mpi,
+                fo3.as_deref(),
+                fnv.as_deref(),
+                oblivion.as_deref(),
+                &dest,
+                dry_run,
+                no_ogg_reencode,
+                progress_json,
+            )
+        }
         Commands::Extract { mpi, output } => run_extract(&mpi, &output),
-        Commands::Inspect { mpi, verbose } => run_inspect(&mpi, verbose),
+        Commands::Inspect { mpi, verbose, json } => run_inspect(&mpi, verbose, json),
         Commands::Verify { fo3, fnv, oblivion } => {
+            let fo3 = fo3.map(|p| normalize_game_root(&p));
+            let fnv = fnv.map(|p| normalize_game_root(&p));
+            let oblivion = oblivion.map(|p| normalize_game_root(&p));
             run_verify(fo3.as_deref(), fnv.as_deref(), oblivion.as_deref())
         }
-        Commands::Detect => run_detect(),
+        Commands::Detect { json } => run_detect(json),
         Commands::Logs { count } => run_logs(count),
     }
 }
@@ -159,8 +192,12 @@ fn run_install(
     oblivion: Option<&Path>,
     dest: &Path,
     dry_run: bool,
+    no_ogg_reencode: bool,
+    progress_json: bool,
 ) -> Result<()> {
-    println!("=== MPI Linux Installer ===\n");
+    if !progress_json {
+        println!("=== MPI Installer ===\n");
+    }
 
     let log_label = mpi_path
         .file_stem()
@@ -174,6 +211,9 @@ fn run_install(
     if dry_run {
         warn!("DRY RUN MODE - No files will be written");
     }
+    if no_ogg_reencode {
+        info!("OGG Vorbis re-encoding disabled (--no-ogg-reencode)");
+    }
     if let Some(p) = fo3 {
         info!("Fallout 3: {}", p.display());
     }
@@ -184,6 +224,7 @@ fn run_install(
         info!("Oblivion: {}", p.display());
     }
 
+    let last_pct = AtomicU32::new(u32::MAX);
     let report = run_shared_install(
         InstallRequest {
             mpi_path: mpi_path.to_path_buf(),
@@ -192,15 +233,40 @@ fn run_install(
             oblivion_path: oblivion.map(Path::to_path_buf),
             destination_path: dest.to_path_buf(),
             dry_run,
+            no_ogg_reencode,
         },
         |event| match event {
-            InstallEvent::Log(message) => info!("{}", message),
+            InstallEvent::Log(message) => {
+                info!("{}", message);
+                if progress_json {
+                    let line = serde_json::json!({"type": "log", "message": message});
+                    println!("{}", line);
+                    let _ = std::io::stdout().flush();
+                }
+            }
             InstallEvent::Progress {
                 current,
                 total,
                 message,
             } => {
-                if current == 0 || current == total || current % 1000 == 0 {
+                if progress_json {
+                    let prev = last_pct.load(Ordering::Relaxed);
+                    if prev == u32::MAX
+                        || current == 0
+                        || current >= total
+                        || current.saturating_sub(prev) >= 50
+                    {
+                        last_pct.store(current, Ordering::Relaxed);
+                        let line = serde_json::json!({
+                            "type": "progress",
+                            "current": current,
+                            "total": total,
+                            "message": message,
+                        });
+                        println!("{}", line);
+                        let _ = std::io::stdout().flush();
+                    }
+                } else if current == 0 || current == total || current % 1000 == 0 {
                     info!(
                         "Progress: {:.0}% - {}",
                         current as f32 / total as f32 * 100.0,
@@ -222,9 +288,25 @@ fn run_install(
     let minutes = elapsed.as_secs() / 60;
     let seconds = elapsed.as_secs() % 60;
 
-    println!("\n=== Installation Complete ===");
-    println!("Total time: {}m {}s", minutes, seconds);
-    println!("Log saved to: {}", logger.log_path().display());
+    if progress_json {
+        let done = serde_json::json!({
+            "type": "done",
+            "package": report.package_name,
+            "version": report.package_version,
+            "assets_success": report.assets_success,
+            "assets_failed": report.assets_failed,
+            "bsa_success": report.bsa_success,
+            "bsa_failed": report.bsa_failed,
+            "elapsed_secs": elapsed.as_secs(),
+            "log_path": logger.log_path().display().to_string(),
+        });
+        println!("{}", done);
+        let _ = std::io::stdout().flush();
+    } else {
+        println!("\n=== Installation Complete ===");
+        println!("Total time: {}m {}s", minutes, seconds);
+        println!("Log saved to: {}", logger.log_path().display());
+    }
     Ok(())
 }
 
@@ -253,33 +335,52 @@ fn run_extract(mpi_path: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
-fn run_inspect(mpi_path: &Path, verbose: bool) -> Result<()> {
-    println!("=== TTW MPI Inspector ===\n");
+fn run_inspect(mpi_path: &Path, verbose: bool, json_output: bool) -> Result<()> {
+    if !json_output {
+        println!("=== TTW MPI Inspector ===\n");
+    }
 
-    // Handle MPI extraction if needed
-    let (mpi_dir, cleanup_needed) = if MpiExtractor::is_mpi_file(mpi_path) {
-        let extracted = MpiExtractor::extract_to_temp(mpi_path)?;
-        (extracted, true)
+    let manifest = if MpiExtractor::is_mpi_file(mpi_path) {
+        let store = MpiStore::load_quiet(mpi_path)?;
+        let bytes = store
+            .find_manifest_bytes()?
+            .ok_or_else(|| anyhow::anyhow!("Manifest JSON not found inside MPI archive"))?;
+        ManifestLoader::load_from_bytes(&bytes)?
     } else if mpi_path.is_dir() {
-        (mpi_path.to_path_buf(), false)
+        let manifest_path = find_manifest(mpi_path)?;
+        let bytes = std::fs::read(&manifest_path)?;
+        ManifestLoader::load_from_bytes(&bytes)?
     } else {
         bail!("Invalid MPI path: {}", mpi_path.display());
     };
 
-    // Find and load manifest
-    let manifest_path = find_manifest(&mpi_dir)?;
-    let manifest = ManifestLoader::load_from_file(&manifest_path)?;
+    let assets = ManifestLoader::parse_assets_quiet(&manifest)?;
+    let ogg_reencode_count = assets.iter().filter(|a| a.op_type == 4).count();
+    let required_games = ManifestLoader::required_games(&manifest);
+
+    if json_output {
+        let pkg = manifest.package.as_ref();
+        let out = serde_json::json!({
+            "title": pkg.and_then(|p| p.title.as_deref()).unwrap_or("Unknown"),
+            "version": pkg.and_then(|p| p.version.as_deref()).unwrap_or("?"),
+            "author": pkg.and_then(|p| p.author.as_deref()).unwrap_or("Unknown"),
+            "required_games": required_games,
+            "asset_count": assets.len(),
+            "ogg_reencode_count": ogg_reencode_count,
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
 
     // Print package info
     if let Some(pkg) = &manifest.package {
-        println!("\nPackage Information:");
+        println!("Package Information:");
         println!("  Title: {}", pkg.title.as_deref().unwrap_or("Unknown"));
         println!("  Version: {}", pkg.version.as_deref().unwrap_or("?"));
         println!("  Author: {}", pkg.author.as_deref().unwrap_or("Unknown"));
+        println!("  Required games: {:?}", required_games);
+        println!("  Assets: {} ({} OGG re-encode ops)", assets.len(), ogg_reencode_count);
     }
-
-    // Parse and summarize assets
-    let assets = ManifestLoader::parse_assets(&manifest)?;
 
     if verbose {
         println!("\nAssets (first 20):");
@@ -292,11 +393,6 @@ fn run_inspect(mpi_path: &Path, verbose: bool) -> Result<()> {
         if assets.len() > 20 {
             println!("  ... and {} more assets", assets.len() - 20);
         }
-    }
-
-    // Cleanup
-    if cleanup_needed {
-        MpiExtractor::cleanup_temp(&mpi_dir)?;
     }
 
     Ok(())
@@ -366,9 +462,28 @@ fn detected_path(game: Option<&DetectedGame>) -> Option<&Path> {
     game.map(|game| game.path.as_path())
 }
 
-fn run_detect() -> Result<()> {
-    println!("=== Game Auto-Detection ===\n");
+fn run_detect(json_output: bool) -> Result<()> {
     let detected = GameDetection::detect();
+
+    if json_output {
+        let to_json = |g: Option<&DetectedGame>| {
+            g.map(|d| {
+                serde_json::json!({
+                    "path": d.path.display().to_string(),
+                    "source": d.source,
+                })
+            })
+        };
+        let out = serde_json::json!({
+            "fallout3": to_json(detected.fallout3.as_ref()),
+            "falloutnv": to_json(detected.falloutnv.as_ref()),
+            "oblivion": to_json(detected.oblivion.as_ref()),
+        });
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        return Ok(());
+    }
+
+    println!("=== Game Auto-Detection ===\n");
 
     print_detected_game("Fallout 3", detected.fallout3.as_ref());
     print_detected_game("Fallout New Vegas", detected.falloutnv.as_ref());

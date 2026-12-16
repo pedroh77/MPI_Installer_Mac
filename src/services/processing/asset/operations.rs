@@ -104,11 +104,16 @@ impl AssetProcessor {
         Ok(())
     }
 
-    /// OggEnc2 operation: decode OGG, resample, re-encode
+    /// OggEnc2 operation: decode OGG, resample, re-encode (or pass through untouched when --no-ogg-reencode is set)
     fn process_ogg_resample(&self, asset: &Asset) -> Result<()> {
         let source_data = self.get_source_data(asset)?;
 
         if self.dry_run {
+            return Ok(());
+        }
+
+        if self.no_ogg_reencode && source_data.starts_with(b"OggS") {
+            self.write_to_target(asset, &source_data)?;
             return Ok(());
         }
 
@@ -283,9 +288,13 @@ impl AssetProcessor {
             }
             OpType::OggEnc2 => {
                 if !self.dry_run {
-                    let audio_processor = AudioProcessor::new().with_params(&asset.params);
-                    let processed = audio_processor.process_ogg_resample(source_data)?;
-                    self.write_to_target(asset, &processed)?;
+                    if self.no_ogg_reencode && source_data.starts_with(b"OggS") {
+                        self.write_to_target(asset, source_data)?;
+                    } else {
+                        let audio_processor = AudioProcessor::new().with_params(&asset.params);
+                        let processed = audio_processor.process_ogg_resample(source_data)?;
+                        self.write_to_target(asset, &processed)?;
+                    }
                 }
                 Ok(())
             }
