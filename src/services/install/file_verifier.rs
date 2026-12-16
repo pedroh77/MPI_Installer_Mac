@@ -8,6 +8,24 @@ use crate::models::Check;
 use crate::services::path_utils::safe_join;
 use crate::services::LocationResolver;
 
+/// SHA-1 of the international Steam `FalloutNV.exe` accepted by TTW manifests.
+const FNV_STEAM_INTL_SHA1: &str = "946C3D237BE65F6EBA06700A5A227CE8E587049F";
+/// SHA-1 of the same international Steam `FalloutNV.exe` after MacBeth strips
+/// SteamStub DRM with Steamless (SHA-256: 19406942e48724d797300c4ea6be9ac69a32f670b8c35db09279a2258422739f).
+const FNV_STEAM_STEAMLESS_SHA1: &str = "A20823EF177D561357E1B33ACF6FAB1A6B2084D9";
+
+fn matches_known_unpacked_exe(file_path: &Path, valid_hashes: &[&str], sha1_hash: &str) -> bool {
+    let is_fnv_exe = file_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("FalloutNV.exe"));
+    is_fnv_exe
+        && sha1_hash.eq_ignore_ascii_case(FNV_STEAM_STEAMLESS_SHA1)
+        && valid_hashes
+            .iter()
+            .any(|expected| expected.eq_ignore_ascii_case(FNV_STEAM_INTL_SHA1))
+}
+
 /// Check types from MPI manifest
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckType {
@@ -240,7 +258,9 @@ impl<'a> FileVerifier<'a> {
             // Default to SHA1 (40 chars)
             let matches = valid_hashes
                 .iter()
-                .any(|expected| expected.eq_ignore_ascii_case(&sha1_hash));
+                .any(|expected| expected.eq_ignore_ascii_case(&sha1_hash))
+                || (!check.inverted
+                    && matches_known_unpacked_exe(&file_path, &valid_hashes, &sha1_hash));
             (sha1_hash, matches)
         };
 
@@ -481,5 +501,40 @@ fn get_available_space(path: &Path) -> Result<u64> {
     #[cfg(not(any(unix, windows)))]
     {
         Ok(u64::MAX) // Skip check on unknown platforms
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_macbeth_steamless_unpacked_fnv_exe() {
+        let valid = [FNV_STEAM_INTL_SHA1, "F36D883F3E75DDD2AFFA84CDA3C2661706ECC08C"];
+        assert!(matches_known_unpacked_exe(
+            Path::new("/Applications/Fallout New Vegas.app/Contents/Resources/GameData/FalloutNV.exe"),
+            &valid,
+            "a20823ef177d561357e1b33acf6fab1a6b2084d9"
+        ));
+    }
+
+    #[test]
+    fn rejects_other_hashes_files_or_manifests() {
+        let valid = [FNV_STEAM_INTL_SHA1];
+        assert!(!matches_known_unpacked_exe(
+            Path::new("FalloutNV.exe"),
+            &valid,
+            "0000000000000000000000000000000000000000"
+        ));
+        assert!(!matches_known_unpacked_exe(
+            Path::new("Fallout3.exe"),
+            &valid,
+            FNV_STEAM_STEAMLESS_SHA1
+        ));
+        assert!(!matches_known_unpacked_exe(
+            Path::new("FalloutNV.exe"),
+            &["F36D883F3E75DDD2AFFA84CDA3C2661706ECC08C"],
+            FNV_STEAM_STEAMLESS_SHA1
+        ));
     }
 }
