@@ -223,14 +223,13 @@ impl<'a> FileVerifier<'a> {
         let file_data = match fs::read(&file_path) {
             Ok(data) => data,
             Err(e) => {
-                let msg = format!("Cannot read file {}: {}", file_path.display(), e);
-                if let Some(custom_msg) = &check.custom_message {
-                    println!("  [{}] FAIL: {} - {}", index + 1, custom_msg, msg);
-                    result.errors.push(format!("{}: {}", custom_msg, msg));
+                let msg = if e.kind() == std::io::ErrorKind::NotFound {
+                    format!("File not found: {}", file_path.display())
                 } else {
-                    println!("  [{}] FAIL: Checksum - {}", index + 1, msg);
-                    result.errors.push(msg);
-                }
+                    format!("Cannot read file {}: {}", file_path.display(), e)
+                };
+                println!("  [{}] FAIL: Checksum - {}", index + 1, msg);
+                result.errors.push(msg);
                 result.failed += 1;
                 return;
             }

@@ -131,8 +131,9 @@ where
                 emit(InstallEvent::log(format!("CHECK FAILED: {}", err)));
             }
             bail!(
-                "Verification failed: {} checks failed. Please ensure you have valid, unmodified game files.",
-                verification_result.failed
+                "Verification failed ({} checks):\n{}",
+                verification_result.failed,
+                verification_result.errors.join("\n\n")
             );
         }
         emit(InstallEvent::log(format!(

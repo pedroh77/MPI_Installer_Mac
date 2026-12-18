@@ -111,7 +111,13 @@ impl GameDetection {
 }
 
 pub fn validate_game_path(kind: GameKind, path: &Path) -> bool {
+    let executable = match kind {
+        GameKind::Fallout3 => Some("Fallout3.exe"),
+        GameKind::FalloutNewVegas => Some("FalloutNV.exe"),
+        GameKind::Oblivion => None,
+    };
     path.is_dir()
+        && executable.is_none_or(|name| path.join(name).is_file() && path.join("Data").is_dir())
         && kind
             .required_files()
             .iter()
